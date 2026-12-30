@@ -66,6 +66,10 @@ impl Display for FilterStrategy {
 pub(crate) trait StrategyEvaluator {
     /// Reset any state for a new line, if necessary.
     fn reset(&mut self, _line_len: usize) {}
+    /// Whether this evaluator reads earlier lines from `output` before `offset`.
+    fn needs_context(&self) -> bool {
+        false
+    }
     /// Evaluate the output of a filter attempt, returning true if it's the best so far.
     fn evaluate(&mut self, output: &[u8], offset: usize) -> bool;
 }
@@ -256,6 +260,9 @@ impl StrategyEvaluator for BruteEvaluator {
         self.limit = line_len * self.num_lines;
         let capacity = self.compressor.deflate_compress_bound(self.limit);
         self.buffer.resize(capacity, 0);
+    }
+    fn needs_context(&self) -> bool {
+        true
     }
     fn evaluate(&mut self, output: &[u8], _offset: usize) -> bool {
         let offset = output.len().saturating_sub(self.limit);

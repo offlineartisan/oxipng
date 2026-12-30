@@ -43,48 +43,84 @@ impl Display for RowFilter {
 impl RowFilter {
     pub(crate) const ALL: [Self; 5] = [Self::None, Self::Sub, Self::Up, Self::Average, Self::Paeth];
 
-    pub(crate) fn filter_line(
+    /// Check whether a scanline contains at least one fully transparent pixel (`alpha == 0`).
+    #[inline]
+    pub(crate) fn has_transparent_pixel(bpp: usize, data: &[u8], alpha_bytes: usize) -> bool {
+        if alpha_bytes == 0 {
+            return false;
+        }
+        let color_bytes = bpp - alpha_bytes;
+        match (bpp, color_bytes) {
+            (2, 1) => data.as_chunks::<2>().0.iter().any(|px| px[1] == 0),
+            (4, 2) => data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|px| px[2] == 0 && px[3] == 0),
+            (4, 3) => data.as_chunks::<4>().0.iter().any(|px| px[3] == 0),
+            (8, 6) => data
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .any(|px| px[6] == 0 && px[7] == 0),
+            _ => data
+                .chunks_exact(bpp)
+                .any(|px| px[color_bytes..].iter().all(|&b| b == 0)),
+        }
+    }
+
+    pub(crate) fn filter_line_into(
         self,
         bpp: usize,
         data: &mut [u8],
         prev_line: &[u8],
-        buf: &mut Vec<u8>,
+        out: &mut [u8],
         alpha_bytes: usize,
     ) {
         assert!(data.len() >= bpp);
         assert_eq!(data.len(), prev_line.len());
+        assert_eq!(out.len(), data.len() + 1);
 
         if alpha_bytes != 0 {
             self.optimize_alpha(bpp, data, prev_line, bpp - alpha_bytes);
         }
 
-        buf.reserve(data.len() + 1);
-        buf.push(self as u8);
+        out[0] = self as u8;
+        self.filter_line_bytes(bpp, data, prev_line, &mut out[1..]);
+    }
+
+    pub(crate) fn filter_line_readonly(
+        self,
+        bpp: usize,
+        data: &[u8],
+        prev_line: &[u8],
+        out: &mut [u8],
+    ) {
+        assert!(data.len() >= bpp);
+        assert_eq!(data.len(), prev_line.len());
+        assert_eq!(out.len(), data.len() + 1);
+
+        out[0] = self as u8;
+        self.filter_line_bytes(bpp, data, prev_line, &mut out[1..]);
+    }
+
+    #[inline]
+    fn filter_line_bytes(self, bpp: usize, data: &[u8], prev_line: &[u8], out: &mut [u8]) {
         match self {
             Self::None => {
-                buf.extend_from_slice(data);
+                out.copy_from_slice(data);
             }
             Self::Sub => {
-                buf.extend_from_slice(&data[0..bpp]);
-                buf.extend(
-                    data.iter()
-                        .skip(bpp)
-                        .zip(data.iter())
-                        .map(|(cur, last)| cur.wrapping_sub(*last)),
-                );
+                filter_sub(bpp, data, out);
             }
             Self::Up => {
-                buf.extend(
-                    data.iter()
-                        .zip(prev_line.iter())
-                        .map(|(cur, last)| cur.wrapping_sub(*last)),
-                );
+                filter_up(data, prev_line, out);
             }
             Self::Average => {
-                filter_average(bpp, data, prev_line, extend_zeroed(buf, data.len()));
+                filter_average(bpp, data, prev_line, out);
             }
             Self::Paeth => {
-                filter_paeth(bpp, data, prev_line, extend_zeroed(buf, data.len()));
+                filter_paeth(bpp, data, prev_line, out);
             }
         }
     }
@@ -218,12 +254,53 @@ impl RowFilter {
     }
 }
 
-/// Append `len` zeroed bytes to `buf` and return them for a filter to overwrite.
+#[inline(always)]
+fn filter_sub_inner(bpp: usize, data: &[u8], out: &mut [u8]) {
+    out[..bpp].copy_from_slice(&data[..bpp]);
+    for ((o, &cur), &left) in out[bpp..].iter_mut().zip(&data[bpp..]).zip(data) {
+        *o = cur.wrapping_sub(left);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn filter_sub_avx2(bpp: usize, data: &[u8], out: &mut [u8]) {
+    filter_sub_inner(bpp, data, out);
+}
+
 #[inline]
-fn extend_zeroed(buf: &mut Vec<u8>, len: usize) -> &mut [u8] {
-    let start = buf.len();
-    buf.resize(start + len, 0);
-    &mut buf[start..]
+fn filter_sub(bpp: usize, data: &[u8], out: &mut [u8]) {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 availability was checked immediately above.
+        unsafe { filter_sub_avx2(bpp, data, out) };
+        return;
+    }
+    filter_sub_inner(bpp, data, out);
+}
+
+#[inline(always)]
+fn filter_up_inner(data: &[u8], prev_line: &[u8], out: &mut [u8]) {
+    for ((o, &cur), &up) in out.iter_mut().zip(data).zip(prev_line) {
+        *o = cur.wrapping_sub(up);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn filter_up_avx2(data: &[u8], prev_line: &[u8], out: &mut [u8]) {
+    filter_up_inner(data, prev_line, out);
+}
+
+#[inline]
+fn filter_up(data: &[u8], prev_line: &[u8], out: &mut [u8]) {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 availability was checked immediately above.
+        unsafe { filter_up_avx2(data, prev_line, out) };
+        return;
+    }
+    filter_up_inner(data, prev_line, out);
 }
 
 #[inline(always)]
@@ -408,26 +485,59 @@ mod tests {
                 let prev: Vec<u8> = (0..len).map(|_| next()).collect();
                 for filter in RowFilter::ALL {
                     let expected = filter_ref(filter, bpp, &data, &prev);
-                    // Start with a non-empty buffer to check that output is appended.
-                    let mut out = vec![0xA5_u8; 3];
-                    filter.filter_line(bpp, &mut data.clone(), &prev, &mut out, 0);
-                    assert_eq!(out[..3], [0xA5; 3]);
-                    assert_eq!(out[3..], expected, "filter={filter} bpp={bpp} len={len}");
+                    let mut out = vec![0xA5_u8; len + 1];
+                    filter.filter_line_readonly(bpp, &data, &prev, &mut out);
+                    assert_eq!(out, expected, "filter={filter} bpp={bpp} len={len}");
+
+                    let mut out = vec![0xA5_u8; len + 1];
+                    filter.filter_line_into(bpp, &mut data.clone(), &prev, &mut out, 0);
+                    assert_eq!(out, expected, "filter={filter} bpp={bpp} len={len}");
 
                     // Also exercise the portable fallback directly so non-AVX2 code is tested on AVX2 hosts.
                     let mut fallback = vec![0x5A_u8; len];
                     match filter {
+                        RowFilter::None => fallback.copy_from_slice(&data),
+                        RowFilter::Sub => filter_sub_inner(bpp, &data, &mut fallback),
+                        RowFilter::Up => filter_up_inner(&data, &prev, &mut fallback),
                         RowFilter::Average => {
                             filter_average_inner(bpp, &data, &prev, &mut fallback);
                         }
                         RowFilter::Paeth => filter_paeth_inner(bpp, &data, &prev, &mut fallback),
-                        _ => continue,
                     }
                     assert_eq!(
                         fallback,
                         expected[1..],
                         "fallback filter={filter} bpp={bpp} len={len}"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn has_transparent_pixel_detects_fully_transparent_pixels() {
+        // All 4 PNG alpha layouts + a generic fallback layout (5, 3).
+        for (bpp, cb) in [(2_usize, 1_usize), (4, 2), (4, 3), (8, 6), (5, 3)] {
+            let ab = bpp - cb;
+            for n_px in [1_usize, 2, 3, 7, 17] {
+                let opaque = vec![0x01_u8; n_px * bpp];
+                assert!(!RowFilter::has_transparent_pixel(bpp, &opaque, ab));
+                assert!(!RowFilter::has_transparent_pixel(bpp, &opaque, 0));
+                for p in 0..n_px {
+                    let mut line = opaque.clone();
+                    // Partially transparent (one alpha byte zero) only counts for 8-bit alpha.
+                    line[p * bpp + cb] = 0;
+                    assert_eq!(
+                        RowFilter::has_transparent_pixel(bpp, &line, ab),
+                        ab == 1,
+                        "partial bpp={bpp} cb={cb} n_px={n_px} p={p}"
+                    );
+                    line[p * bpp + cb..(p + 1) * bpp].fill(0);
+                    assert!(
+                        RowFilter::has_transparent_pixel(bpp, &line, ab),
+                        "full bpp={bpp} cb={cb} n_px={n_px} p={p}"
+                    );
+                    assert!(!RowFilter::has_transparent_pixel(bpp, &line, 0));
                 }
             }
         }
