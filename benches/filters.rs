@@ -283,3 +283,43 @@ fn filters_1_bits_filter_5(b: &mut Bencher) {
 
     b.iter(|| png.raw.filter_image(FilterStrategy::MinSum, false));
 }
+
+#[bench]
+fn filters_8_bits_alpha_filter_1(b: &mut Bencher) {
+    let input = test::black_box(PathBuf::from("tests/files/rgba_8_should_be_rgb_trns_8.png"));
+    let png = PngData::new(&input, &Options::default()).unwrap();
+
+    b.iter(|| png.raw.filter_image(FilterStrategy::SUB, true));
+}
+
+#[bench]
+fn filters_8_bits_alpha_filter_2(b: &mut Bencher) {
+    let input = test::black_box(PathBuf::from("tests/files/rgba_8_should_be_rgb_trns_8.png"));
+    let png = PngData::new(&input, &Options::default()).unwrap();
+
+    b.iter(|| png.raw.filter_image(FilterStrategy::UP, true));
+}
+
+#[bench]
+fn filters_8_bits_alpha_filter_3(b: &mut Bencher) {
+    let input = test::black_box(PathBuf::from("tests/files/rgba_8_should_be_rgb_trns_8.png"));
+    let png = PngData::new(&input, &Options::default()).unwrap();
+
+    b.iter(|| png.raw.filter_image(FilterStrategy::AVERAGE, true));
+}
+
+#[bench]
+fn filters_8_bits_alpha_filter_4(b: &mut Bencher) {
+    let input = test::black_box(PathBuf::from("tests/files/rgba_8_should_be_rgb_trns_8.png"));
+    let png = PngData::new(&input, &Options::default()).unwrap();
+
+    b.iter(|| png.raw.filter_image(FilterStrategy::PAETH, true));
+}
+
+#[bench]
+fn filters_8_bits_alpha_filter_5(b: &mut Bencher) {
+    let input = test::black_box(PathBuf::from("tests/files/rgba_8_should_be_rgb_trns_8.png"));
+    let png = PngData::new(&input, &Options::default()).unwrap();
+
+    b.iter(|| png.raw.filter_image(FilterStrategy::MinSum, true));
+}
